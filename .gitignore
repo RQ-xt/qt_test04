@@ -1,0 +1,20 @@
+# Qt 构建中间产物
+build/
+release/
+debug/
+*.o
+*.obj
+Makefile
+Makefile.*
+moc_*.cpp
+ui_*.h
+qrc_*.cpp
+.qmake.stash
+
+# 用户与 IDE 配置
+*.pro.user
+*.pro.user.*
+*.autosave
+
+# 运行期日志
+logs/
