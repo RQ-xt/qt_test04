@@ -6,6 +6,10 @@
 #include <QComboBox>
 #include <QGroupBox>
 #include <QHBoxLayout>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonParseError>
 #include <QLabel>
 #include <QLineEdit>
 #include <QList>
@@ -14,6 +18,7 @@
 #include <QSpinBox>
 #include <QSplitter>
 #include <QStatusBar>
+#include <QStringList>
 #include <QTcpSocket>
 #include <QTextBrowser>
 #include <QVBoxLayout>
@@ -27,6 +32,7 @@ ClientWindow::ClientWindow(QWidget *parent)
     , m_disconnectButton(Q_NULLPTR)
     , m_debugCheck(Q_NULLPTR)
     , m_stateLabel(Q_NULLPTR)
+    , m_userBox(Q_NULLPTR)
     , m_userList(Q_NULLPTR)
     , m_chatView(Q_NULLPTR)
     , m_targetBox(Q_NULLPTR)
@@ -91,12 +97,12 @@ void ClientWindow::buildUi()
 
     QSplitter *splitter = new QSplitter(Qt::Horizontal, central);
 
-    QGroupBox *userBox = new QGroupBox(QStringLiteral("在线用户 (0)"), splitter);
-    QVBoxLayout *userLayout = new QVBoxLayout(userBox);
+    m_userBox = new QGroupBox(QStringLiteral("在线用户 (0)"), splitter);
+    QVBoxLayout *userLayout = new QVBoxLayout(m_userBox);
     userLayout->setContentsMargins(0, 0, 0, 0);
-    m_userList = new QListWidget(userBox);
+    m_userList = new QListWidget(m_userBox);
     userLayout->addWidget(m_userList);
-    splitter->addWidget(userBox);
+    splitter->addWidget(m_userBox);
 
     QGroupBox *chatBox = new QGroupBox(QStringLiteral("聊天记录"), splitter);
     QVBoxLayout *chatLayout = new QVBoxLayout(chatBox);
@@ -200,7 +206,7 @@ void ClientWindow::appendDebugLine(const QString &line)
     if (!m_debugCheck->isChecked()) {
         return;
     }
-    // 聊天记录本身已经显示收发内容，这里不再重复打印聊天正文，只保留连接/线程等诊断信息
+    // 聊天正文已单独展示，这里只保留连接、线程等诊断信息
     if (line.contains(QStringLiteral("[RECV]")) || line.contains(QStringLiteral("[SEND]"))) {
         return;
     }
@@ -243,19 +249,28 @@ void ClientWindow::onConnectClicked()
 
 void ClientWindow::onConnected()
 {
-    m_stateLabel->setText(QStringLiteral("已连接 · %1").arg(m_nameEdit->text().trimmed()));
     setConnectedUi(true);
-    statusBar()->showMessage(QStringLiteral("已连接到服务器"));
+    appendChat(QStringLiteral("<span style=\"color:#2f7d32;\">[系统] 已连接到服务器，正在申请加入聊天室</span>"));
 
-    Logger::instance()->log(QStringLiteral("socket 已连接，本地端口 %1").arg(m_socket->localPort()),
+    QJsonObject join;
+    join.insert(QStringLiteral("type"), QStringLiteral("join"));
+    join.insert(QStringLiteral("name"), m_nameEdit->text().trimmed());
+    m_socket->write(QJsonDocument(join).toJson(QJsonDocument::Compact));
+    m_socket->write("\n");
+
+    Logger::instance()->log(QStringLiteral("socket 已连接，本地端口 %1，已发送 join")
+                                .arg(m_socket->localPort()),
                             QStringLiteral("NET"));
-    appendChat(QStringLiteral("<span style=\"color:#2f7d32;\">[系统] 已连接到服务器</span>"));
 }
 
 void ClientWindow::onDisconnected()
 {
     m_stateLabel->setText(QStringLiteral("未连接"));
     setConnectedUi(false);
+    m_userList->clear();
+    m_userBox->setTitle(QStringLiteral("在线用户 (0)"));
+    m_targetBox->clear();
+    m_targetBox->addItem(QStringLiteral("所有人"));
     statusBar()->showMessage(QStringLiteral("与服务器断开连接"));
     Logger::instance()->log(QStringLiteral("socket 已断开"), QStringLiteral("NET"));
     appendChat(QStringLiteral("<span style=\"color:#b0451c;\">[系统] 与服务器断开连接</span>"));
@@ -282,8 +297,59 @@ void ClientWindow::onReadyRead()
 
 void ClientWindow::handleLine(const QString &line)
 {
-    Logger::instance()->log(QStringLiteral("收到服务端消息：%1").arg(line), QStringLiteral("RECV"));
-    appendChat(line.toHtmlEscaped());
+    QJsonParseError error;
+    const QJsonDocument doc = QJsonDocument::fromJson(line.toUtf8(), &error);
+    if (error.error != QJsonParseError::NoError || !doc.isObject()) {
+        appendChat(line.toHtmlEscaped());
+        return;
+    }
+
+    const QJsonObject obj = doc.object();
+    const QString type = obj.value(QStringLiteral("type")).toString();
+    const QString time = obj.value(QStringLiteral("time")).toString();
+    const QString me = m_nameEdit->text().trimmed();
+
+    if (type == QStringLiteral("welcome")) {
+        m_stateLabel->setText(QStringLiteral("已连接 · %1").arg(obj.value(QStringLiteral("name")).toString()));
+        appendChat(QStringLiteral("<span style=\"color:#2f7d32;\">[系统] %1</span>")
+                       .arg(obj.value(QStringLiteral("text")).toString().toHtmlEscaped()));
+        statusBar()->showMessage(QStringLiteral("已加入聊天室"));
+    } else if (type == QStringLiteral("users")) {
+        const QJsonArray list = obj.value(QStringLiteral("list")).toArray();
+        m_userList->clear();
+        m_targetBox->clear();
+        m_targetBox->addItem(QStringLiteral("所有人"));
+        for (const QJsonValue &value : list) {
+            const QString name = value.toString();
+            m_userList->addItem(name == me ? QStringLiteral("%1（我）").arg(name) : name);
+            if (name != me) {
+                m_targetBox->addItem(name);
+            }
+        }
+        m_userBox->setTitle(QStringLiteral("在线用户 (%1)").arg(list.size()));
+    } else if (type == QStringLiteral("chat")) {
+        const QString from = obj.value(QStringLiteral("from")).toString();
+        const QString text = obj.value(QStringLiteral("text")).toString();
+        const QString to = obj.value(QStringLiteral("to")).toString();
+        if (to == QStringLiteral("all")) {
+            appendChat(QStringLiteral("<span style=\"color:#6b7686;\">[%1]</span> <b>%2</b>：%3")
+                           .arg(time, from.toHtmlEscaped(), text.toHtmlEscaped()));
+        } else {
+            appendChat(QStringLiteral("<span style=\"color:#8a5cd0;\">[%1 私聊]</span> <b>%2</b> → %3：%4")
+                           .arg(time, from.toHtmlEscaped(), to.toHtmlEscaped(), text.toHtmlEscaped()));
+        }
+    } else if (type == QStringLiteral("system")) {
+        appendChat(QStringLiteral("<span style=\"color:#8b95a5;\">[%1] %2</span>")
+                       .arg(time, obj.value(QStringLiteral("text")).toString().toHtmlEscaped()));
+    } else if (type == QStringLiteral("error")) {
+        const QString text = obj.value(QStringLiteral("text")).toString();
+        appendChat(QStringLiteral("<span style=\"color:#b0451c;\">[错误] %1</span>").arg(text.toHtmlEscaped()));
+        statusBar()->showMessage(text);
+        if (text.contains(QStringLiteral("已被占用"))) {
+            m_stateLabel->setText(QStringLiteral("昵称重复"));
+            m_socket->disconnectFromHost();
+        }
+    }
 }
 
 void ClientWindow::onSendClicked()
@@ -297,11 +363,16 @@ void ClientWindow::onSendClicked()
         return;
     }
 
-    m_socket->write(text.toUtf8());
+    const QString target = m_targetBox->currentText();
+    QJsonObject msg;
+    msg.insert(QStringLiteral("type"), QStringLiteral("chat"));
+    msg.insert(QStringLiteral("text"), text);
+    msg.insert(QStringLiteral("to"), target == QStringLiteral("所有人") ? QStringLiteral("all") : target);
+    m_socket->write(QJsonDocument(msg).toJson(QJsonDocument::Compact));
     m_socket->write("\n");
     m_inputEdit->clear();
-    appendChat(QStringLiteral("<span style=\"color:#2d6cdf;\">[我] %1</span>").arg(text.toHtmlEscaped()));
-    Logger::instance()->log(QStringLiteral("发送消息：%1").arg(text), QStringLiteral("SEND"));
+    Logger::instance()->log(QStringLiteral("发送消息给 %1：%2").arg(target).arg(text),
+                            QStringLiteral("SEND"));
 }
 
 void ClientWindow::onDisconnectClicked()

@@ -5,6 +5,7 @@
 
 class QCheckBox;
 class QComboBox;
+class QGroupBox;
 class QLabel;
 class QLineEdit;
 class QListWidget;
@@ -49,6 +50,7 @@ private:
     QPushButton *m_disconnectButton;
     QCheckBox *m_debugCheck;
     QLabel *m_stateLabel;
+    QGroupBox *m_userBox;
     QListWidget *m_userList;
     QTextBrowser *m_chatView;
     QComboBox *m_targetBox;
