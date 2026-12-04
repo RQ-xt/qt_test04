@@ -14,6 +14,7 @@
 #include <QSpinBox>
 #include <QSplitter>
 #include <QStatusBar>
+#include <QTcpSocket>
 #include <QTextBrowser>
 #include <QVBoxLayout>
 
@@ -31,10 +32,12 @@ ClientWindow::ClientWindow(QWidget *parent)
     , m_targetBox(Q_NULLPTR)
     , m_inputEdit(Q_NULLPTR)
     , m_sendButton(Q_NULLPTR)
+    , m_socket(Q_NULLPTR)
 {
     buildUi();
     applyStyle();
     setupLogging();
+    setupNetwork();
     setWindowTitle(QStringLiteral("聊天室客户端"));
     resize(980, 700);
 }
@@ -116,6 +119,7 @@ void ClientWindow::buildUi()
     sendLayout->addWidget(m_inputEdit, 1);
     m_sendButton = new QPushButton(QStringLiteral("发送"), chatBox);
     m_sendButton->setFixedHeight(32);
+    m_sendButton->setEnabled(false);
     sendLayout->addWidget(m_sendButton);
     chatLayout->addLayout(sendLayout);
     splitter->addWidget(chatBox);
@@ -152,6 +156,8 @@ void ClientWindow::applyStyle()
         "QListWidget { border: 1px solid #d8dee9; border-radius: 4px; background: #fbfcfe; }"
         "QLineEdit, QSpinBox, QComboBox { border: 1px solid #c3cbd8; border-radius: 4px;"
         "  padding: 3px 4px; background: #ffffff; }"
+        "QSpinBox:disabled, QLineEdit:disabled { color: #8a94a3; background: #f2f4f7;"
+        "  border-color: #dde3ec; }"
         ));
     m_connectButton->setObjectName(QStringLiteral("primaryButton"));
 }
@@ -174,6 +180,16 @@ void ClientWindow::setupLogging()
     logger->log(QStringLiteral("日志文件：%1").arg(logger->logFilePath()));
 }
 
+void ClientWindow::setupNetwork()
+{
+    m_socket = new QTcpSocket(this);
+    connect(m_socket, &QTcpSocket::connected, this, &ClientWindow::onConnected);
+    connect(m_socket, &QTcpSocket::disconnected, this, &ClientWindow::onDisconnected);
+    connect(m_socket, &QTcpSocket::readyRead, this, &ClientWindow::onReadyRead);
+    connect(m_socket, QOverload<QAbstractSocket::SocketError>::of(&QTcpSocket::error),
+            this, [this](QAbstractSocket::SocketError) { onSocketError(); });
+}
+
 void ClientWindow::appendChat(const QString &html)
 {
     m_chatView->append(html);
@@ -184,29 +200,125 @@ void ClientWindow::appendDebugLine(const QString &line)
     if (!m_debugCheck->isChecked()) {
         return;
     }
+    // 聊天记录本身已经显示收发内容，这里不再重复打印聊天正文，只保留连接/线程等诊断信息
+    if (line.contains(QStringLiteral("[RECV]")) || line.contains(QStringLiteral("[SEND]"))) {
+        return;
+    }
     appendChat(QStringLiteral("<span style=\"color:#8b95a5;font-size:9pt;\">%1</span>")
                    .arg(line.toHtmlEscaped()));
 }
 
-void ClientWindow::onConnectClicked()
+void ClientWindow::setConnectedUi(bool connected)
 {
-    Logger::instance()->log(QStringLiteral("槽 onConnectClicked 被触发：连接逻辑在步骤4接入"),
-                            QStringLiteral("SLOT"));
-    statusBar()->showMessage(QStringLiteral("连接：槽函数原型已连通，socket 逻辑待接入"));
+    m_connectButton->setEnabled(!connected);
+    m_disconnectButton->setEnabled(connected);
+    m_sendButton->setEnabled(connected);
+    m_hostEdit->setEnabled(!connected);
+    m_portBox->setEnabled(!connected);
+    m_nameEdit->setEnabled(!connected);
 }
 
-void ClientWindow::onDisconnectClicked()
+void ClientWindow::onConnectClicked()
 {
-    Logger::instance()->log(QStringLiteral("槽 onDisconnectClicked 被触发：当前未建立连接"),
-                            QStringLiteral("SLOT"));
-    statusBar()->showMessage(QStringLiteral("断开：槽函数原型已连通"));
+    if (m_socket->state() != QAbstractSocket::UnconnectedState) {
+        return;
+    }
+    const QString nick = m_nameEdit->text().trimmed();
+    if (nick.isEmpty()) {
+        statusBar()->showMessage(QStringLiteral("请先填写昵称"));
+        return;
+    }
+
+    m_stateLabel->setText(QStringLiteral("连接中…"));
+    statusBar()->showMessage(QStringLiteral("正在连接 %1:%2").arg(m_hostEdit->text()).arg(m_portBox->value()));
+    Logger::instance()->log(QStringLiteral("发起连接 %1:%2，昵称 %3")
+                                .arg(m_hostEdit->text())
+                                .arg(m_portBox->value())
+                                .arg(nick),
+                            QStringLiteral("NET"));
+
+    m_connectButton->setEnabled(false);
+    m_socket->connectToHost(m_hostEdit->text(), static_cast<quint16>(m_portBox->value()));
+}
+
+void ClientWindow::onConnected()
+{
+    m_stateLabel->setText(QStringLiteral("已连接 · %1").arg(m_nameEdit->text().trimmed()));
+    setConnectedUi(true);
+    statusBar()->showMessage(QStringLiteral("已连接到服务器"));
+
+    Logger::instance()->log(QStringLiteral("socket 已连接，本地端口 %1").arg(m_socket->localPort()),
+                            QStringLiteral("NET"));
+    appendChat(QStringLiteral("<span style=\"color:#2f7d32;\">[系统] 已连接到服务器</span>"));
+}
+
+void ClientWindow::onDisconnected()
+{
+    m_stateLabel->setText(QStringLiteral("未连接"));
+    setConnectedUi(false);
+    statusBar()->showMessage(QStringLiteral("与服务器断开连接"));
+    Logger::instance()->log(QStringLiteral("socket 已断开"), QStringLiteral("NET"));
+    appendChat(QStringLiteral("<span style=\"color:#b0451c;\">[系统] 与服务器断开连接</span>"));
+}
+
+void ClientWindow::onReadyRead()
+{
+    m_buffer += m_socket->readAll();
+    while (true) {
+        const int idx = m_buffer.indexOf('\n');
+        if (idx < 0) {
+            break;
+        }
+        const QString line = QString::fromUtf8(m_buffer.left(idx)).trimmed();
+        m_buffer.remove(0, idx + 1);
+        if (!line.isEmpty()) {
+            handleLine(line);
+        }
+    }
+    if (m_buffer.size() > 64 * 1024) {
+        m_buffer.clear();
+    }
+}
+
+void ClientWindow::handleLine(const QString &line)
+{
+    Logger::instance()->log(QStringLiteral("收到服务端消息：%1").arg(line), QStringLiteral("RECV"));
+    appendChat(line.toHtmlEscaped());
 }
 
 void ClientWindow::onSendClicked()
 {
-    Logger::instance()->log(QStringLiteral("槽 onSendClicked 被触发：消息发送在步骤4接入"),
-                            QStringLiteral("SLOT"));
-    statusBar()->showMessage(QStringLiteral("发送：槽函数原型已连通"));
+    const QString text = m_inputEdit->text().trimmed();
+    if (text.isEmpty()) {
+        return;
+    }
+    if (m_socket->state() != QAbstractSocket::ConnectedState) {
+        statusBar()->showMessage(QStringLiteral("尚未连接服务器，无法发送"));
+        return;
+    }
+
+    m_socket->write(text.toUtf8());
+    m_socket->write("\n");
+    m_inputEdit->clear();
+    appendChat(QStringLiteral("<span style=\"color:#2d6cdf;\">[我] %1</span>").arg(text.toHtmlEscaped()));
+    Logger::instance()->log(QStringLiteral("发送消息：%1").arg(text), QStringLiteral("SEND"));
+}
+
+void ClientWindow::onDisconnectClicked()
+{
+    Logger::instance()->log(QStringLiteral("用户主动断开连接"), QStringLiteral("NET"));
+    m_socket->disconnectFromHost();
+}
+
+void ClientWindow::onSocketError()
+{
+    const QString err = m_socket->errorString();
+    m_stateLabel->setText(QStringLiteral("连接失败"));
+    setConnectedUi(false);
+    statusBar()->showMessage(QStringLiteral("连接异常：%1").arg(err));
+    Logger::instance()->log(QStringLiteral("socket 错误：%1").arg(err), QStringLiteral("ERROR"));
+    appendChat(QStringLiteral("<span style=\"color:#b0451c;\">[系统] 连接异常：%1</span>")
+                   .arg(err.toHtmlEscaped()));
 }
 
 void ClientWindow::onDebugToggled(bool on)

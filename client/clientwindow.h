@@ -10,6 +10,7 @@ class QLineEdit;
 class QListWidget;
 class QPushButton;
 class QSpinBox;
+class QTcpSocket;
 class QTextBrowser;
 
 // 客户端主窗口：连接设置、在线用户列表、聊天记录与消息发送
@@ -27,11 +28,19 @@ private slots:
     void onDebugToggled(bool on);
     void appendDebugLine(const QString &line);
 
+    void onConnected();
+    void onDisconnected();
+    void onReadyRead();
+    void onSocketError();
+
 private:
     void buildUi();
     void applyStyle();
     void setupLogging();
+    void setupNetwork();
     void appendChat(const QString &html);
+    void setConnectedUi(bool connected);
+    void handleLine(const QString &line);
 
     QLineEdit *m_hostEdit;
     QSpinBox *m_portBox;
@@ -45,6 +54,9 @@ private:
     QComboBox *m_targetBox;
     QLineEdit *m_inputEdit;
     QPushButton *m_sendButton;
+
+    QTcpSocket *m_socket;
+    QByteArray m_buffer;
 };
 
 #endif // CLIENTWINDOW_H
