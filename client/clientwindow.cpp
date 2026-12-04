@@ -39,6 +39,7 @@ ClientWindow::ClientWindow(QWidget *parent)
     , m_inputEdit(Q_NULLPTR)
     , m_sendButton(Q_NULLPTR)
     , m_socket(Q_NULLPTR)
+    , m_manualClose(false)
 {
     buildUi();
     applyStyle();
@@ -273,7 +274,13 @@ void ClientWindow::onDisconnected()
     m_targetBox->addItem(QStringLiteral("所有人"));
     statusBar()->showMessage(QStringLiteral("与服务器断开连接"));
     Logger::instance()->log(QStringLiteral("socket 已断开"), QStringLiteral("NET"));
-    appendChat(QStringLiteral("<span style=\"color:#b0451c;\">[系统] 与服务器断开连接</span>"));
+    if (m_manualClose) {
+        appendChat(QStringLiteral("<span style=\"color:#b0451c;\">[系统] 已退出聊天室</span>"));
+    } else {
+        appendChat(QStringLiteral("<span style=\"color:#b0451c;\">[系统] 连接被服务器关闭或网络中断</span>"));
+        statusBar()->showMessage(QStringLiteral("连接已断开，可重新连接"));
+    }
+    m_manualClose = false;
 }
 
 void ClientWindow::onReadyRead()
@@ -377,12 +384,25 @@ void ClientWindow::onSendClicked()
 
 void ClientWindow::onDisconnectClicked()
 {
-    Logger::instance()->log(QStringLiteral("用户主动断开连接"), QStringLiteral("NET"));
+    m_manualClose = true;
+    Logger::instance()->log(QStringLiteral("用户主动断开连接，先发送 quit 报文"), QStringLiteral("NET"));
+    QJsonObject quit;
+    quit.insert(QStringLiteral("type"), QStringLiteral("quit"));
+    if (m_socket->state() == QAbstractSocket::ConnectedState) {
+        m_socket->write(QJsonDocument(quit).toJson(QJsonDocument::Compact));
+        m_socket->write("\n");
+        m_socket->flush();
+        m_socket->waitForBytesWritten(200);
+    }
     m_socket->disconnectFromHost();
 }
 
 void ClientWindow::onSocketError()
 {
+    // 服务器正常关闭连接时也会触发 error，交给 onDisconnected 处理即可
+    if (m_socket->error() == QAbstractSocket::RemoteHostClosedError) {
+        return;
+    }
     const QString err = m_socket->errorString();
     m_stateLabel->setText(QStringLiteral("连接失败"));
     setConnectedUi(false);

@@ -59,6 +59,7 @@ private:
 
     QTcpSocket *m_socket;
     QByteArray m_buffer;
+    bool m_manualClose;
 };
 
 #endif // CLIENTWINDOW_H
