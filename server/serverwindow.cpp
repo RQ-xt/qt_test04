@@ -1,11 +1,15 @@
 ﻿#include "serverwindow.h"
 
+#include "functionjob.h"
 #include "logger.h"
+#include "sessiontask.h"
 
 #include <QCheckBox>
 #include <QGroupBox>
 #include <QHBoxLayout>
+#include <QHostAddress>
 #include <QLabel>
+#include <QLineEdit>
 #include <QList>
 #include <QListWidget>
 #include <QPlainTextEdit>
@@ -13,6 +17,10 @@
 #include <QSpinBox>
 #include <QSplitter>
 #include <QStatusBar>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QThreadPool>
+#include <QTimer>
 #include <QVBoxLayout>
 
 ServerWindow::ServerWindow(QWidget *parent)
@@ -22,13 +30,21 @@ ServerWindow::ServerWindow(QWidget *parent)
     , m_stopButton(Q_NULLPTR)
     , m_debugCheck(Q_NULLPTR)
     , m_stateLabel(Q_NULLPTR)
+    , m_userBox(Q_NULLPTR)
     , m_userList(Q_NULLPTR)
     , m_logView(Q_NULLPTR)
     , m_summaryLabel(Q_NULLPTR)
+    , m_server(new QTcpServer(this))
+    , m_pool(new QThreadPool(this))
+    , m_nextId(0)
 {
+    m_pool->setMaxThreadCount(8);
+
     buildUi();
     applyStyle();
     setupLogging();
+    setupNetwork();
+
     setWindowTitle(QStringLiteral("聊天室服务器 - 多线程版"));
     resize(1020, 700);
 }
@@ -76,12 +92,12 @@ void ServerWindow::buildUi()
 
     QSplitter *splitter = new QSplitter(Qt::Horizontal, central);
 
-    QGroupBox *userBox = new QGroupBox(QStringLiteral("在线用户 (0)"), splitter);
-    QVBoxLayout *userLayout = new QVBoxLayout(userBox);
+    m_userBox = new QGroupBox(QStringLiteral("在线用户 (0)"), splitter);
+    QVBoxLayout *userLayout = new QVBoxLayout(m_userBox);
     userLayout->setContentsMargins(0, 0, 0, 0);
-    m_userList = new QListWidget(userBox);
+    m_userList = new QListWidget(m_userBox);
     userLayout->addWidget(m_userList);
-    splitter->addWidget(userBox);
+    splitter->addWidget(m_userBox);
 
     QGroupBox *logBox = new QGroupBox(QStringLiteral("服务器日志"), splitter);
     QVBoxLayout *logLayout = new QVBoxLayout(logBox);
@@ -99,7 +115,7 @@ void ServerWindow::buildUi()
 
     setCentralWidget(central);
 
-    m_summaryLabel = new QLabel(QStringLiteral("客户端连接数 0    线程池 0 / 8"), this);
+    m_summaryLabel = new QLabel(QStringLiteral("客户端连接数 0    线程池 8 线程"), this);
     statusBar()->setSizeGripEnabled(false);
     statusBar()->setContentsMargins(10, 4, 10, 4);
     statusBar()->addPermanentWidget(m_summaryLabel);
@@ -127,6 +143,7 @@ void ServerWindow::applyStyle()
         "  background: #fbfcfe; font-family: Consolas; font-size: 9pt; }"
         "QListWidget { border: 1px solid #d8dee9; border-radius: 4px; background: #fbfcfe; }"
         "QSpinBox { border: 1px solid #c3cbd8; border-radius: 4px; padding: 2px 2px; background: #ffffff; }"
+        "QSpinBox:disabled { color: #8a94a3; background: #f2f4f7; border-color: #dde3ec; }"
         ));
     m_startButton->setObjectName(QStringLiteral("primaryButton"));
 }
@@ -147,23 +164,173 @@ void ServerWindow::setupLogging()
     logger->log(QStringLiteral("日志文件：%1").arg(logger->logFilePath()));
 }
 
+void ServerWindow::setupNetwork()
+{
+    connect(m_server, &QTcpServer::newConnection, this, &ServerWindow::onNewConnection);
+
+    QTimer *timer = new QTimer(this);
+    connect(timer, &QTimer::timeout, this, &ServerWindow::refreshSummary);
+    timer->start(800);
+}
+
 void ServerWindow::appendLog(const QString &line)
 {
     m_logView->appendPlainText(line);
 }
 
+void ServerWindow::refreshSummary()
+{
+    m_summaryLabel->setText(QStringLiteral("客户端连接数 %1    线程池 %2 线程")
+                                .arg(m_sessions.size())
+                                .arg(m_pool->maxThreadCount()));
+}
+
 void ServerWindow::onStartClicked()
 {
-    Logger::instance()->log(QStringLiteral("槽 onStartClicked 被触发：界面已连通，监听逻辑在步骤3接入"),
-                            QStringLiteral("SLOT"));
-    statusBar()->showMessage(QStringLiteral("启动服务：槽函数原型已连通，端口监听待接入"));
+    if (m_server->isListening()) {
+        return;
+    }
+    startServer();
+}
+
+void ServerWindow::startServer()
+{
+    const quint16 port = static_cast<quint16>(m_portBox->value());
+    if (!m_server->listen(QHostAddress::Any, port)) {
+        Logger::instance()->log(QStringLiteral("监听端口 %1 失败：%2")
+                                    .arg(port)
+                                    .arg(m_server->errorString()),
+                                QStringLiteral("ERROR"));
+        statusBar()->showMessage(QStringLiteral("启动失败：端口可能被占用"));
+        return;
+    }
+
+    m_stateLabel->setText(QStringLiteral("运行中 · 端口 %1").arg(port));
+    m_startButton->setEnabled(false);
+    m_stopButton->setEnabled(true);
+    m_portBox->setEnabled(false);
+    QLineEdit *portEdit = m_portBox->findChild<QLineEdit *>();
+    if (portEdit != Q_NULLPTR) {
+        portEdit->deselect();
+    }
+    statusBar()->showMessage(QStringLiteral("服务已启动，等待客户端连接"));
+
+    Logger::instance()->log(QStringLiteral("服务器已启动，监听 0.0.0.0:%1，线程池上限 %2")
+                                .arg(port)
+                                .arg(m_pool->maxThreadCount()),
+                            QStringLiteral("SERVER"));
+    refreshSummary();
 }
 
 void ServerWindow::onStopClicked()
 {
-    Logger::instance()->log(QStringLiteral("槽 onStopClicked 被触发：当前没有运行中的服务"),
-                            QStringLiteral("SLOT"));
-    statusBar()->showMessage(QStringLiteral("停止服务：槽函数原型已连通"));
+    stopServer();
+}
+
+void ServerWindow::stopServer()
+{
+    if (m_server->isListening()) {
+        m_server->close();
+        Logger::instance()->log(QStringLiteral("服务器已停止监听"), QStringLiteral("SERVER"));
+    }
+
+    const QList<QPointer<SessionTask> > sessions = m_sessions;
+    for (const QPointer<SessionTask> &task : sessions) {
+        if (task) {
+            QMetaObject::invokeMethod(task.data(), "shutdown", Qt::QueuedConnection);
+        }
+    }
+    m_sessions.clear();
+    m_userList->clear();
+
+    m_stateLabel->setText(QStringLiteral("未启动"));
+    m_startButton->setEnabled(true);
+    m_stopButton->setEnabled(false);
+    m_portBox->setEnabled(true);
+    statusBar()->showMessage(QStringLiteral("服务已停止"));
+    refreshSummary();
+}
+
+void ServerWindow::onNewConnection()
+{
+    while (m_server->hasPendingConnections()) {
+        QTcpSocket *socket = m_server->nextPendingConnection();
+        if (socket == Q_NULLPTR) {
+            break;
+        }
+        ++m_nextId;
+        SessionTask *task = new SessionTask(socket, m_nextId);
+        connect(task, &SessionTask::sessionReady, this, &ServerWindow::onSessionReady);
+        connect(task, &SessionTask::lineReceived, this, &ServerWindow::onSessionLine);
+        connect(task, &SessionTask::sessionClosed, this, &ServerWindow::onSessionClosed);
+
+        m_sessions.append(task);
+        task->start();
+
+        Logger::instance()->log(QStringLiteral("接受新连接，分派给会话 %1").arg(m_nextId),
+                                QStringLiteral("NET"));
+    }
+    refreshSummary();
+}
+
+void ServerWindow::onSessionReady(SessionTask *task)
+{
+    const QString welcome = QStringLiteral("欢迎使用多用户聊天室，你是第 %1 位连接的用户，发送内容即可广播给所有人")
+                                .arg(m_sessions.size());
+    QMetaObject::invokeMethod(task, "writeLine", Qt::QueuedConnection, Q_ARG(QString, welcome));
+
+    m_userList->addItem(QStringLiteral("用户%1").arg(task->id()));
+    m_userBox->setTitle(QStringLiteral("在线用户 (%1)").arg(m_sessions.size()));
+
+    broadcastText(QStringLiteral("[系统] 用户%1 加入了聊天室").arg(task->id()));
+    refreshSummary();
+}
+
+void ServerWindow::onSessionLine(SessionTask *task, const QString &line)
+{
+    Logger::instance()->log(QStringLiteral("会话 %1 收到：%2").arg(task->id()).arg(line),
+                            QStringLiteral("RECV"));
+    broadcastText(QStringLiteral("[用户%1] %2").arg(task->id()).arg(line));
+}
+
+void ServerWindow::onSessionClosed(SessionTask *task)
+{
+    const int id = task->id();
+    for (int i = 0; i < m_sessions.size(); ++i) {
+        if (m_sessions.at(i).data() == task) {
+            m_sessions.removeAt(i);
+            break;
+        }
+    }
+    task->deleteLater();
+
+    for (int i = 0; i < m_userList->count(); ++i) {
+        if (m_userList->item(i)->text().startsWith(QStringLiteral("用户%1 ").arg(id))) {
+            delete m_userList->takeItem(i);
+            break;
+        }
+    }
+    m_userBox->setTitle(QStringLiteral("在线用户 (%1)").arg(m_sessions.size()));
+
+    Logger::instance()->log(QStringLiteral("会话 %1 断开，剩余连接 %2").arg(id).arg(m_sessions.size()),
+                            QStringLiteral("NET"));
+    broadcastText(QStringLiteral("[系统] 用户%1 离开了聊天室").arg(id));
+    refreshSummary();
+}
+
+void ServerWindow::broadcastText(const QString &text)
+{
+    // 广播的遍历与投递交给线程池，界面线程不做长循环
+    QList<QPointer<SessionTask> > targets = m_sessions;
+    FunctionJob *job = new FunctionJob([targets, text]() {
+        for (const QPointer<SessionTask> &task : targets) {
+            if (task) {
+                QMetaObject::invokeMethod(task.data(), "writeLine", Qt::QueuedConnection,
+                                          Q_ARG(QString, text));
+            }
+        }
+    });
+    m_pool->start(job);
 }
 
 void ServerWindow::onDebugToggled(bool on)

@@ -14,8 +14,11 @@ INCLUDEPATH += $$PWD/../common
 SOURCES += \
     main.cpp \
     serverwindow.cpp \
+    sessiontask.cpp \
     ../common/logger.cpp
 
 HEADERS += \
     serverwindow.h \
-    ../common/logger.h
+    sessiontask.h \
+    ../common/logger.h \
+    ../common/functionjob.h
