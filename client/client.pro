@@ -13,7 +13,9 @@ INCLUDEPATH += $$PWD/../common
 
 SOURCES += \
     main.cpp \
-    clientwindow.cpp
+    clientwindow.cpp \
+    ../common/logger.cpp
 
 HEADERS += \
-    clientwindow.h
+    clientwindow.h \
+    ../common/logger.h
