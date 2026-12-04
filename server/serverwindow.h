@@ -1,12 +1,14 @@
 #ifndef SERVERWINDOW_H
 #define SERVERWINDOW_H
 
+#include <QHash>
 #include <QList>
 #include <QMainWindow>
 #include <QPointer>
 
 class QCheckBox;
 class QGroupBox;
+class QJsonObject;
 class QLabel;
 class QListWidget;
 class QPlainTextEdit;
@@ -42,8 +44,17 @@ private:
     void setupNetwork();
     void startServer();
     void stopServer();
-    void broadcastText(const QString &text);
     void refreshSummary();
+
+    // 协议处理
+    void handleJsonLine(SessionTask *task, const QString &line);
+    void handleJoin(SessionTask *task, const QJsonObject &obj);
+    void handleChat(SessionTask *task, const QJsonObject &obj);
+    void sendJson(SessionTask *task, const QJsonObject &obj);
+    void broadcastJson(const QJsonObject &obj);
+    void sendUserList();
+    void sendSystem(const QString &text);
+    void refreshUserList();
 
     QSpinBox *m_portBox;
     QPushButton *m_startButton;
@@ -58,6 +69,7 @@ private:
     QTcpServer *m_server;
     QThreadPool *m_pool;
     QList<QPointer<SessionTask> > m_sessions;
+    QHash<SessionTask *, QString> m_nickNames;
     int m_nextId;
 };
 

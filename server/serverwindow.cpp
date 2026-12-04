@@ -5,9 +5,14 @@
 #include "sessiontask.h"
 
 #include <QCheckBox>
+#include <QDateTime>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHostAddress>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonParseError>
 #include <QLabel>
 #include <QLineEdit>
 #include <QList>
@@ -17,6 +22,7 @@
 #include <QSpinBox>
 #include <QSplitter>
 #include <QStatusBar>
+#include <QStringList>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QThreadPool>
@@ -241,7 +247,9 @@ void ServerWindow::stopServer()
         }
     }
     m_sessions.clear();
+    m_nickNames.clear();
     m_userList->clear();
+    m_userBox->setTitle(QStringLiteral("在线用户 (0)"));
 
     m_stateLabel->setText(QStringLiteral("未启动"));
     m_startButton->setEnabled(true);
@@ -275,27 +283,235 @@ void ServerWindow::onNewConnection()
 
 void ServerWindow::onSessionReady(SessionTask *task)
 {
-    const QString welcome = QStringLiteral("欢迎使用多用户聊天室，你是第 %1 位连接的用户，发送内容即可广播给所有人")
-                                .arg(m_sessions.size());
-    QMetaObject::invokeMethod(task, "writeLine", Qt::QueuedConnection, Q_ARG(QString, welcome));
-
-    m_userList->addItem(QStringLiteral("用户%1").arg(task->id()));
-    m_userBox->setTitle(QStringLiteral("在线用户 (%1)").arg(m_sessions.size()));
-
-    broadcastText(QStringLiteral("[系统] 用户%1 加入了聊天室").arg(task->id()));
+    Logger::instance()->log(QStringLiteral("会话 %1 线程就绪，等待 join 报文").arg(task->id()),
+                            QStringLiteral("NET"));
     refreshSummary();
 }
 
 void ServerWindow::onSessionLine(SessionTask *task, const QString &line)
 {
-    Logger::instance()->log(QStringLiteral("会话 %1 收到：%2").arg(task->id()).arg(line),
-                            QStringLiteral("RECV"));
-    broadcastText(QStringLiteral("[用户%1] %2").arg(task->id()).arg(line));
+    handleJsonLine(task, line);
+}
+
+void ServerWindow::handleJsonLine(SessionTask *task, const QString &line)
+{
+    QJsonParseError error;
+    const QJsonDocument doc = QJsonDocument::fromJson(line.toUtf8(), &error);
+    if (error.error != QJsonParseError::NoError || !doc.isObject()) {
+        Logger::instance()->log(QStringLiteral("会话 %1 报文格式错误：%2")
+                                    .arg(task->id())
+                                    .arg(error.errorString()),
+                                QStringLiteral("ERROR"));
+        QJsonObject err;
+        err.insert(QStringLiteral("type"), QStringLiteral("error"));
+        err.insert(QStringLiteral("text"), QStringLiteral("报文不是合法的 JSON 对象"));
+        sendJson(task, err);
+        return;
+    }
+
+    const QJsonObject obj = doc.object();
+    const QString type = obj.value(QStringLiteral("type")).toString();
+    Logger::instance()->log(QStringLiteral("会话 %1 解析 %2：%3").arg(task->id()).arg(type).arg(line),
+                            QStringLiteral("JSON"));
+
+    if (type == QStringLiteral("join")) {
+        handleJoin(task, obj);
+    } else if (type == QStringLiteral("chat")) {
+        handleChat(task, obj);
+    } else if (type == QStringLiteral("quit")) {
+        QMetaObject::invokeMethod(task, "shutdown", Qt::QueuedConnection);
+    } else {
+        QJsonObject err;
+        err.insert(QStringLiteral("type"), QStringLiteral("error"));
+        err.insert(QStringLiteral("text"), QStringLiteral("不支持的消息类型：%1").arg(type));
+        sendJson(task, err);
+    }
+}
+
+void ServerWindow::handleJoin(SessionTask *task, const QJsonObject &obj)
+{
+    const QString name = obj.value(QStringLiteral("name")).toString().trimmed();
+    if (name.isEmpty() || name.size() > 12) {
+        QJsonObject err;
+        err.insert(QStringLiteral("type"), QStringLiteral("error"));
+        err.insert(QStringLiteral("text"), QStringLiteral("昵称不能为空且不超过 12 个字符"));
+        sendJson(task, err);
+        return;
+    }
+
+    if (m_nickNames.contains(task)) {
+        QJsonObject err;
+        err.insert(QStringLiteral("type"), QStringLiteral("error"));
+        err.insert(QStringLiteral("text"), QStringLiteral("你已经加入聊天室"));
+        sendJson(task, err);
+        return;
+    }
+
+    for (const QString &exist : qAsConst(m_nickNames)) {
+        if (exist == name) {
+            QJsonObject err;
+            err.insert(QStringLiteral("type"), QStringLiteral("error"));
+            err.insert(QStringLiteral("text"), QStringLiteral("昵称 %1 已被占用").arg(name));
+            sendJson(task, err);
+            return;
+        }
+    }
+
+    m_nickNames.insert(task, name);
+    task->setName(name);
+
+    QJsonObject welcome;
+    welcome.insert(QStringLiteral("type"), QStringLiteral("welcome"));
+    welcome.insert(QStringLiteral("id"), task->id());
+    welcome.insert(QStringLiteral("name"), name);
+    welcome.insert(QStringLiteral("text"),
+                   QStringLiteral("欢迎 %1 进入聊天室，当前 %2 人在线").arg(name).arg(m_nickNames.size()));
+    sendJson(task, welcome);
+
+    sendUserList();
+    sendSystem(QStringLiteral("%1 加入了聊天室").arg(name));
+    refreshUserList();
+
+    Logger::instance()->log(QStringLiteral("会话 %1 以昵称 %2 加入，在线 %3 人")
+                                .arg(task->id())
+                                .arg(name)
+                                .arg(m_nickNames.size()),
+                            QStringLiteral("JOIN"));
+}
+
+void ServerWindow::handleChat(SessionTask *task, const QJsonObject &obj)
+{
+    if (!m_nickNames.contains(task)) {
+        QJsonObject err;
+        err.insert(QStringLiteral("type"), QStringLiteral("error"));
+        err.insert(QStringLiteral("text"), QStringLiteral("请先加入聊天室再发言"));
+        sendJson(task, err);
+        return;
+    }
+
+    const QString text = obj.value(QStringLiteral("text")).toString().trimmed();
+    if (text.isEmpty()) {
+        return;
+    }
+
+    QString to = obj.value(QStringLiteral("to")).toString();
+    if (to.isEmpty()) {
+        to = QStringLiteral("all");
+    }
+
+    const QString from = m_nickNames.value(task);
+    QJsonObject msg;
+    msg.insert(QStringLiteral("type"), QStringLiteral("chat"));
+    msg.insert(QStringLiteral("from"), from);
+    msg.insert(QStringLiteral("text"), text);
+    msg.insert(QStringLiteral("to"), to);
+    msg.insert(QStringLiteral("time"), QDateTime::currentDateTime().toString(QStringLiteral("HH:mm:ss")));
+
+    if (to == QStringLiteral("all")) {
+        broadcastJson(msg);
+        Logger::instance()->log(QStringLiteral("广播 %1：%2").arg(from).arg(text),
+                                QStringLiteral("SEND"));
+        return;
+    }
+
+    SessionTask *target = Q_NULLPTR;
+    for (auto it = m_nickNames.constBegin(); it != m_nickNames.constEnd(); ++it) {
+        if (it.value() == to) {
+            target = it.key();
+            break;
+        }
+    }
+    if (target == Q_NULLPTR) {
+        QJsonObject err;
+        err.insert(QStringLiteral("type"), QStringLiteral("error"));
+        err.insert(QStringLiteral("text"), QStringLiteral("用户 %1 不在线").arg(to));
+        sendJson(task, err);
+        return;
+    }
+
+    sendJson(target, msg);
+    if (target != task) {
+        sendJson(task, msg);
+    }
+    Logger::instance()->log(QStringLiteral("私聊 %1 → %2：%3").arg(from).arg(to).arg(text),
+                            QStringLiteral("SEND"));
+}
+
+void ServerWindow::sendJson(SessionTask *task, const QJsonObject &obj)
+{
+    const QString payload = QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+    QMetaObject::invokeMethod(task, "writeLine", Qt::QueuedConnection, Q_ARG(QString, payload));
+}
+
+void ServerWindow::broadcastJson(const QJsonObject &obj)
+{
+    const QString payload = QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+    // 广播这些“分发”动作交给线程池，界面线程只做状态更新
+    QList<QPointer<SessionTask> > targets;
+    for (const QPointer<SessionTask> &task : qAsConst(m_sessions)) {
+        if (task) {
+            targets.append(task);
+        }
+    }
+    FunctionJob *job = new FunctionJob([targets, payload]() {
+        for (const QPointer<SessionTask> &task : targets) {
+            if (task) {
+                QMetaObject::invokeMethod(task.data(), "writeLine", Qt::QueuedConnection,
+                                          Q_ARG(QString, payload));
+            }
+        }
+    });
+    m_pool->start(job);
+}
+
+void ServerWindow::sendUserList()
+{
+    QStringList names;
+    for (const QString &name : qAsConst(m_nickNames)) {
+        names.append(name);
+    }
+    names.sort();
+
+    QJsonArray array;
+    for (const QString &name : qAsConst(names)) {
+        array.append(name);
+    }
+    QJsonObject obj;
+    obj.insert(QStringLiteral("type"), QStringLiteral("users"));
+    obj.insert(QStringLiteral("list"), array);
+    obj.insert(QStringLiteral("count"), array.size());
+    broadcastJson(obj);
+}
+
+void ServerWindow::sendSystem(const QString &text)
+{
+    QJsonObject obj;
+    obj.insert(QStringLiteral("type"), QStringLiteral("system"));
+    obj.insert(QStringLiteral("text"), text);
+    obj.insert(QStringLiteral("time"), QDateTime::currentDateTime().toString(QStringLiteral("HH:mm:ss")));
+    broadcastJson(obj);
+}
+
+void ServerWindow::refreshUserList()
+{
+    m_userList->clear();
+    QStringList names;
+    for (const QString &name : qAsConst(m_nickNames)) {
+        names.append(name);
+    }
+    names.sort();
+    for (const QString &name : qAsConst(names)) {
+        m_userList->addItem(name);
+    }
+    m_userBox->setTitle(QStringLiteral("在线用户 (%1)").arg(names.size()));
 }
 
 void ServerWindow::onSessionClosed(SessionTask *task)
 {
     const int id = task->id();
+    const QString name = m_nickNames.value(task);
+
+    m_nickNames.remove(task);
     for (int i = 0; i < m_sessions.size(); ++i) {
         if (m_sessions.at(i).data() == task) {
             m_sessions.removeAt(i);
@@ -304,33 +520,18 @@ void ServerWindow::onSessionClosed(SessionTask *task)
     }
     task->deleteLater();
 
-    for (int i = 0; i < m_userList->count(); ++i) {
-        if (m_userList->item(i)->text().startsWith(QStringLiteral("用户%1 ").arg(id))) {
-            delete m_userList->takeItem(i);
-            break;
-        }
-    }
-    m_userBox->setTitle(QStringLiteral("在线用户 (%1)").arg(m_sessions.size()));
-
-    Logger::instance()->log(QStringLiteral("会话 %1 断开，剩余连接 %2").arg(id).arg(m_sessions.size()),
+    Logger::instance()->log(QStringLiteral("会话 %1（%2）断开，剩余连接 %3")
+                                .arg(id)
+                                .arg(name.isEmpty() ? QStringLiteral("未命名") : name)
+                                .arg(m_sessions.size()),
                             QStringLiteral("NET"));
-    broadcastText(QStringLiteral("[系统] 用户%1 离开了聊天室").arg(id));
-    refreshSummary();
-}
 
-void ServerWindow::broadcastText(const QString &text)
-{
-    // 广播的遍历与投递交给线程池，界面线程不做长循环
-    QList<QPointer<SessionTask> > targets = m_sessions;
-    FunctionJob *job = new FunctionJob([targets, text]() {
-        for (const QPointer<SessionTask> &task : targets) {
-            if (task) {
-                QMetaObject::invokeMethod(task.data(), "writeLine", Qt::QueuedConnection,
-                                          Q_ARG(QString, text));
-            }
-        }
-    });
-    m_pool->start(job);
+    if (!name.isEmpty()) {
+        sendSystem(QStringLiteral("%1 离开了聊天室").arg(name));
+    }
+    sendUserList();
+    refreshUserList();
+    refreshSummary();
 }
 
 void ServerWindow::onDebugToggled(bool on)
