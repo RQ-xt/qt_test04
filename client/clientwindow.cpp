@@ -105,31 +105,43 @@ void ClientWindow::buildUi()
     userLayout->addWidget(m_userList);
     splitter->addWidget(m_userBox);
 
-    QGroupBox *chatBox = new QGroupBox(QStringLiteral("聊天记录"), splitter);
+    QWidget *rightPane = new QWidget(splitter);
+    QVBoxLayout *rightLayout = new QVBoxLayout(rightPane);
+    rightLayout->setContentsMargins(0, 0, 0, 0);
+    rightLayout->setSpacing(8);
+
+    QGroupBox *chatBox = new QGroupBox(QStringLiteral("聊天记录"), rightPane);
     QVBoxLayout *chatLayout = new QVBoxLayout(chatBox);
     chatLayout->setContentsMargins(0, 0, 0, 0);
     chatLayout->setSpacing(8);
     m_chatView = new QTextBrowser(chatBox);
     chatLayout->addWidget(m_chatView, 1);
+    rightLayout->addWidget(chatBox, 1);
 
-    QHBoxLayout *sendLayout = new QHBoxLayout();
+    // 发送行独立放在分组框外面，避免被分组框边框切掉下半截字
+    QWidget *sendBar = new QWidget(rightPane);
+    QHBoxLayout *sendLayout = new QHBoxLayout(sendBar);
+    sendLayout->setContentsMargins(0, 0, 0, 0);
     sendLayout->setSpacing(8);
-    sendLayout->addWidget(new QLabel(QStringLiteral("发送给"), chatBox));
-    m_targetBox = new QComboBox(chatBox);
+    QLabel *targetLabel = new QLabel(QStringLiteral("发送给"), sendBar);
+    targetLabel->setMinimumHeight(40);
+    targetLabel->setAlignment(Qt::AlignVCenter | Qt::AlignLeft);
+    sendLayout->addWidget(targetLabel);
+    m_targetBox = new QComboBox(sendBar);
     m_targetBox->addItem(QStringLiteral("所有人"));
     m_targetBox->setFixedWidth(200);
-    m_targetBox->setFixedHeight(32);
+    m_targetBox->setFixedHeight(40);
     sendLayout->addWidget(m_targetBox);
-    m_inputEdit = new QLineEdit(chatBox);
+    m_inputEdit = new QLineEdit(sendBar);
     m_inputEdit->setPlaceholderText(QStringLiteral("输入消息，回车或点击发送"));
-    m_inputEdit->setFixedHeight(32);
+    m_inputEdit->setFixedHeight(40);
     sendLayout->addWidget(m_inputEdit, 1);
-    m_sendButton = new QPushButton(QStringLiteral("发送"), chatBox);
-    m_sendButton->setFixedHeight(32);
+    m_sendButton = new QPushButton(QStringLiteral("发送"), sendBar);
+    m_sendButton->setFixedHeight(40);
     m_sendButton->setEnabled(false);
     sendLayout->addWidget(m_sendButton);
-    chatLayout->addLayout(sendLayout);
-    splitter->addWidget(chatBox);
+    rightLayout->addWidget(sendBar);
+    splitter->addWidget(rightPane);
 
     splitter->setStretchFactor(0, 1);
     splitter->setStretchFactor(1, 3);
