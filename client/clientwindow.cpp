@@ -40,6 +40,7 @@ ClientWindow::ClientWindow(QWidget *parent)
     , m_sendButton(Q_NULLPTR)
     , m_socket(Q_NULLPTR)
     , m_manualClose(false)
+    , m_rejectedJoin(false)
 {
     buildUi();
     applyStyle();
@@ -76,6 +77,7 @@ void ClientWindow::buildUi()
     connLayout->addWidget(new QLabel(QStringLiteral("昵称"), connBox));
     m_nameEdit = new QLineEdit(QStringLiteral("张三"), connBox);
     m_nameEdit->setFixedWidth(110);
+    m_nameEdit->setToolTip(QStringLiteral("昵称最多 12 个字符"));
     connLayout->addWidget(m_nameEdit);
 
     m_connectButton = new QPushButton(QStringLiteral("连接"), connBox);
@@ -259,6 +261,17 @@ void ClientWindow::onConnectClicked()
         statusBar()->showMessage(QStringLiteral("请先填写昵称"));
         return;
     }
+    // 服务端只接受 12 个字符以内的昵称。以前这里是连上之后才被服务端拒掉，
+    // 此时昵称框已被 setConnectedUi(true) 禁用，只能先点“断开”才能改名，
+    // 现在连接前就拦下来，输入框保持可编辑并整段选中，直接重输即可。
+    if (nick.size() > 12) {
+        statusBar()->showMessage(QStringLiteral("昵称不能超过 12 个字符（当前 %1 个）").arg(nick.size()));
+        m_nameEdit->setFocus();
+        m_nameEdit->selectAll();
+        Logger::instance()->log(QStringLiteral("昵称长度 %1 超过上限 12，已阻止连接").arg(nick.size()),
+                                QStringLiteral("NET"));
+        return;
+    }
 
     m_buffer.clear();
     m_stateLabel->setText(QStringLiteral("连接中…"));
@@ -301,7 +314,15 @@ void ClientWindow::onDisconnected()
     m_targetBox->addItem(QStringLiteral("所有人"));
     statusBar()->showMessage(QStringLiteral("与服务器断开连接"));
     Logger::instance()->log(QStringLiteral("socket 已断开"), QStringLiteral("NET"));
-    if (m_manualClose) {
+    if (m_rejectedJoin) {
+        // 昵称被服务端拒绝（超长或被占用）时，回到“可改名”的状态，
+        // 不用再点一次“断开”才能重新输入
+        appendChat(QStringLiteral("<span style=\"color:#b0451c;\">[系统] 昵称未通过校验，请修改昵称后重新连接</span>"));
+        statusBar()->showMessage(QStringLiteral("昵称未通过校验，请修改昵称后重新连接"));
+        m_nameEdit->setFocus();
+        m_nameEdit->selectAll();
+        m_rejectedJoin = false;
+    } else if (m_manualClose) {
         appendChat(QStringLiteral("<span style=\"color:#b0451c;\">[系统] 已退出聊天室</span>"));
     } else {
         appendChat(QStringLiteral("<span style=\"color:#b0451c;\">[系统] 连接被服务器关闭或网络中断</span>"));
@@ -379,13 +400,16 @@ void ClientWindow::handleLine(const QString &line)
         const QString text = obj.value(QStringLiteral("text")).toString();
         appendChat(QStringLiteral("<span style=\"color:#b0451c;\">[错误] %1</span>").arg(text.toHtmlEscaped()));
         statusBar()->showMessage(text);
-        if (text.contains(QStringLiteral("已被占用"))) {
-            m_stateLabel->setText(QStringLiteral("昵称重复，已断开"));
+        if (text.contains(QStringLiteral("昵称"))) {
+            // 服务端以“昵称”打头的错误都意味着这次 join 失败：连接留着没用，
+            // 断开后昵称框才会重新启用，用户可以直接改名重连。
+            m_stateLabel->setText(QStringLiteral("昵称无效，已断开"));
             m_userList->clear();
             m_userBox->setTitle(QStringLiteral("在线用户 (0)"));
             m_targetBox->clear();
             m_targetBox->addItem(QStringLiteral("所有人"));
             m_sendButton->setEnabled(false);
+            m_rejectedJoin = true;
             m_socket->disconnectFromHost();
         }
     }
