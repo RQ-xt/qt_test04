@@ -151,6 +151,11 @@ void ClientWindow::applyStyle()
         "  color: #33415c; }"
         "QGroupBox::title { subcontrol-origin: margin; subcontrol-position: top left;"
         "  left: 10px; padding: 0 6px; }"
+        // 分组框的粗体 10pt 会被子控件继承，把子控件字号字体复位，
+        // 否则中文在这个高度的组合框里上下会被裁掉
+        "QGroupBox QLabel, QGroupBox QComboBox, QGroupBox QLineEdit, QGroupBox QPushButton,"
+        "  QGroupBox QListWidget, QGroupBox QTextBrowser, QGroupBox QCheckBox {"
+        "  font-weight: normal; font-size: 9pt; }"
         "QPushButton { background: #ffffff; border: 1px solid #c3cbd8; border-radius: 4px;"
         "  padding: 5px 16px; color: #2b3648; }"
         "QPushButton:hover { background: #eaf1ff; border-color: #2d6cdf; }"
