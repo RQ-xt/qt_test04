@@ -42,6 +42,7 @@ private:
     void appendChat(const QString &html);
     void setConnectedUi(bool connected);
     void handleLine(const QString &line);
+    void adjustTargetWidth();
 
     QLineEdit *m_hostEdit;
     QSpinBox *m_portBox;

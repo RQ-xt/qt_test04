@@ -4,6 +4,7 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QFontMetrics>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QJsonArray>
@@ -117,8 +118,9 @@ void ClientWindow::buildUi()
     sendLayout->addWidget(new QLabel(QStringLiteral("发送给"), chatBox));
     m_targetBox = new QComboBox(chatBox);
     m_targetBox->addItem(QStringLiteral("所有人"));
-    m_targetBox->setFixedWidth(130);
+    // 下拉框宽度按最长昵称计算，避免文字被下拉箭头挤掉
     m_targetBox->setFixedHeight(32);
+    adjustTargetWidth();
     sendLayout->addWidget(m_targetBox);
     m_inputEdit = new QLineEdit(chatBox);
     m_inputEdit->setPlaceholderText(QStringLiteral("输入消息，回车或点击发送"));
@@ -161,12 +163,28 @@ void ClientWindow::applyStyle()
         "QCheckBox { color: #33415c; font-weight: normal; }"
         "QTextBrowser { border: 1px solid #d8dee9; border-radius: 4px; background: #fbfcfe; }"
         "QListWidget { border: 1px solid #d8dee9; border-radius: 4px; background: #fbfcfe; }"
-        "QLineEdit, QSpinBox, QComboBox { border: 1px solid #c3cbd8; border-radius: 4px;"
+        "QLineEdit, QSpinBox { border: 1px solid #c3cbd8; border-radius: 4px;"
         "  padding: 3px 4px; background: #ffffff; }"
+        "QComboBox QAbstractItemView { background: #ffffff; border: 1px solid #c3cbd8;"
+        "  selection-background-color: #eaf1ff; selection-color: #2b3648; }"
         "QSpinBox:disabled, QLineEdit:disabled { color: #8a94a3; background: #f2f4f7;"
         "  border-color: #dde3ec; }"
         ));
     m_connectButton->setObjectName(QStringLiteral("primaryButton"));
+}
+
+void ClientWindow::adjustTargetWidth()
+{
+    if (m_targetBox == Q_NULLPTR) {
+        return;
+    }
+    const QFontMetrics fm(m_targetBox->font());
+    int textWidth = fm.horizontalAdvance(QStringLiteral("所有人"));
+    for (int i = 0; i < m_targetBox->count(); ++i) {
+        textWidth = qMax(textWidth, fm.horizontalAdvance(m_targetBox->itemText(i)));
+    }
+    // 文本宽度 + 左右内边距 + 下拉箭头区域
+    m_targetBox->setFixedWidth(qBound(168, textWidth + 56, 280));
 }
 
 void ClientWindow::setupLogging()
@@ -272,6 +290,7 @@ void ClientWindow::onDisconnected()
     m_userBox->setTitle(QStringLiteral("在线用户 (0)"));
     m_targetBox->clear();
     m_targetBox->addItem(QStringLiteral("所有人"));
+    adjustTargetWidth();
     statusBar()->showMessage(QStringLiteral("与服务器断开连接"));
     Logger::instance()->log(QStringLiteral("socket 已断开"), QStringLiteral("NET"));
     if (m_manualClose) {
@@ -334,6 +353,7 @@ void ClientWindow::handleLine(const QString &line)
             }
         }
         m_userBox->setTitle(QStringLiteral("在线用户 (%1)").arg(list.size()));
+        adjustTargetWidth();
     } else if (type == QStringLiteral("chat")) {
         const QString from = obj.value(QStringLiteral("from")).toString();
         const QString text = obj.value(QStringLiteral("text")).toString();
