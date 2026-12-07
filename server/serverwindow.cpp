@@ -246,8 +246,8 @@ void ServerWindow::stopServer()
             QMetaObject::invokeMethod(task.data(), "shutdown", Qt::QueuedConnection);
         }
     }
-    m_sessions.clear();
-    m_nickNames.clear();
+    // 会话与昵称交给 onSessionClosed 逐个清理，这里只把界面上的在线列表归零，
+    // 否则日志里每个会话都会显示“未命名”，剩余连接数也会算错
     m_userList->clear();
     m_userBox->setTitle(QStringLiteral("在线用户 (0)"));
 
@@ -319,6 +319,9 @@ void ServerWindow::handleJsonLine(SessionTask *task, const QString &line)
     } else if (type == QStringLiteral("chat")) {
         handleChat(task, obj);
     } else if (type == QStringLiteral("quit")) {
+        // 客户端主动退出时立刻释放昵称并广播列表，
+        // 否则同名立刻重连会被判为“昵称已被占用”
+        releaseSessionName(task);
         QMetaObject::invokeMethod(task, "shutdown", Qt::QueuedConnection);
     } else {
         QJsonObject err;
@@ -504,6 +507,22 @@ void ServerWindow::refreshUserList()
         m_userList->addItem(name);
     }
     m_userBox->setTitle(QStringLiteral("在线用户 (%1)").arg(names.size()));
+}
+
+void ServerWindow::releaseSessionName(SessionTask *task)
+{
+    if (!m_nickNames.contains(task)) {
+        return;
+    }
+    const QString name = m_nickNames.take(task);
+    Logger::instance()->log(QStringLiteral("会话 %1（%2）主动退出，提前释放昵称")
+                                .arg(task->id())
+                                .arg(name),
+                            QStringLiteral("JOIN"));
+    refreshUserList();
+    sendUserList();
+    sendSystem(QStringLiteral("%1 退出了聊天室").arg(name));
+    refreshSummary();
 }
 
 void ServerWindow::onSessionClosed(SessionTask *task)

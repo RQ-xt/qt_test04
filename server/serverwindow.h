@@ -55,6 +55,7 @@ private:
     void sendUserList();
     void sendSystem(const QString &text);
     void refreshUserList();
+    void releaseSessionName(SessionTask *task);
 
     QSpinBox *m_portBox;
     QPushButton *m_startButton;

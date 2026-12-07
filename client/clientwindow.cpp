@@ -247,7 +247,12 @@ void ClientWindow::setConnectedUi(bool connected)
 void ClientWindow::onConnectClicked()
 {
     if (m_socket->state() != QAbstractSocket::UnconnectedState) {
-        return;
+        // 上一次断开还没收尾（ClosingState/ConnectingState）时点击连接，
+        // 旧代码直接 return，界面毫无反应，看起来“连上了但没显示、发不出消息”。
+        // 这里强制中止旧连接再重新建立，保证点击必定生效。
+        Logger::instance()->log(QStringLiteral("检测到旧连接尚未关闭，强制中止后重连"), QStringLiteral("NET"));
+        m_socket->abort();
+        m_buffer.clear();
     }
     const QString nick = m_nameEdit->text().trimmed();
     if (nick.isEmpty()) {
@@ -255,6 +260,7 @@ void ClientWindow::onConnectClicked()
         return;
     }
 
+    m_buffer.clear();
     m_stateLabel->setText(QStringLiteral("连接中…"));
     statusBar()->showMessage(QStringLiteral("正在连接 %1:%2").arg(m_hostEdit->text()).arg(m_portBox->value()));
     Logger::instance()->log(QStringLiteral("发起连接 %1:%2，昵称 %3")
@@ -270,6 +276,7 @@ void ClientWindow::onConnectClicked()
 void ClientWindow::onConnected()
 {
     setConnectedUi(true);
+    m_buffer.clear();
     appendChat(QStringLiteral("<span style=\"color:#2f7d32;\">[系统] 已连接到服务器，正在申请加入聊天室</span>"));
 
     QJsonObject join;
@@ -287,6 +294,7 @@ void ClientWindow::onDisconnected()
 {
     m_stateLabel->setText(QStringLiteral("未连接"));
     setConnectedUi(false);
+    m_buffer.clear();
     m_userList->clear();
     m_userBox->setTitle(QStringLiteral("在线用户 (0)"));
     m_targetBox->clear();
@@ -372,7 +380,12 @@ void ClientWindow::handleLine(const QString &line)
         appendChat(QStringLiteral("<span style=\"color:#b0451c;\">[错误] %1</span>").arg(text.toHtmlEscaped()));
         statusBar()->showMessage(text);
         if (text.contains(QStringLiteral("已被占用"))) {
-            m_stateLabel->setText(QStringLiteral("昵称重复"));
+            m_stateLabel->setText(QStringLiteral("昵称重复，已断开"));
+            m_userList->clear();
+            m_userBox->setTitle(QStringLiteral("在线用户 (0)"));
+            m_targetBox->clear();
+            m_targetBox->addItem(QStringLiteral("所有人"));
+            m_sendButton->setEnabled(false);
             m_socket->disconnectFromHost();
         }
     }
